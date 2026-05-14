@@ -1,0 +1,24 @@
+# Secrets and per-environment config
+gcp/deploy.env
+docker/.env
+*.env.local
+
+# Python (kept for the existing nordvpn_proxy/ subproject)
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+.env
+
+# Terraform / IaC leftovers (not used now, but reserved)
+*.tfstate
+*.tfstate.*
+.terraform/
+
+# macOS
+.DS_Store
+
+# Editor
+.idea/
+.vscode/

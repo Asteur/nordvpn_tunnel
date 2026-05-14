@@ -1,0 +1,38 @@
+services:
+  gluetun:
+    image: qmcgaw/gluetun:v3.40
+    container_name: gluetun
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    ports:
+      - "${PROXY_PORT:-48211}:8888/tcp"
+    environment:
+      VPN_SERVICE_PROVIDER: nordvpn
+      VPN_TYPE: openvpn
+      OPENVPN_USER: ${NORD_USER}
+      OPENVPN_PASSWORD: ${NORD_PASS}
+      OPENVPN_PROTOCOL: udp
+      SERVER_COUNTRIES: ${SERVER_COUNTRIES:-United States}
+      HTTPPROXY: "on"
+      HTTPPROXY_USER: ${PROXY_USER}
+      HTTPPROXY_PASSWORD: ${PROXY_PASS}
+      HTTPPROXY_LOG: "off"
+      HTTPPROXY_STEALTH: "on"
+      DOT: "on"
+      LOG_LEVEL: warn
+      TZ: ${TZ:-UTC}
+      UPDATER_PERIOD: 24h
+    volumes:
+      - gluetun_data:/gluetun
+    healthcheck:
+      test: ["CMD", "/gluetun-entrypoint", "healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+volumes:
+  gluetun_data:
