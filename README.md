@@ -34,12 +34,29 @@ Two credential pairs, do not confuse them:
 
 | Credential | Used for |
 |------------|----------|
-| **Nord service** username/password | Authenticates the VM to NordVPN (OpenVPN) |
+| **`NORD_WG_KEY`** (WireGuard private key) | Authenticates the VM to NordVPN |
 | **`PROXY_USER` / `PROXY_PASS`** | Authenticates your clients to the proxy on the VM |
 
-Get your **Nord service credentials** here:
-<https://my.nordaccount.com/dashboard/nordvpn/manual-configuration/service-credentials/>
-These are **not** your Nord website email/password.
+The VPN tunnel uses WireGuard (NordLynx) — faster and far lighter on CPU than
+OpenVPN, which matters on small VMs. Nord does not show the WireGuard key in
+the dashboard, so extract it one of these ways:
+
+```bash
+# Option 1: NordVPN Linux app (run on any Linux box / the VM)
+sh <(curl -sSf https://downloads.nordcdn.com/apps/linux/install.sh)
+nordvpn login
+nordvpn set technology nordlynx
+nordvpn connect
+sudo wg show nordlynx private-key   # <- this is NORD_WG_KEY
+
+# Option 2: token API (no app)
+#   Generate an access token in the Nord dashboard (Manual setup), then:
+curl -s -u "token:ACCESS_TOKEN" \
+  https://api.nordvpn.com/v1/users/services/credentials \
+  | jq -r '.nordlynx_private_key'
+```
+
+It is a base64 private key. It is **not** your Nord website email/password.
 
 ---
 
@@ -92,7 +109,7 @@ $EDITOR gcp/deploy.env
 Fill in at minimum:
 
 - `GCP_PROJECT`, `GCP_REGION`, `GCP_ZONE`
-- `NORD_USER`, `NORD_PASS` (Nord **service** credentials)
+- `NORD_WG_KEY` (Nord WireGuard/NordLynx private key, see below)
 - `PROXY_USER`, `PROXY_PASS` (your choice; clients will use these)
 - `SERVER_COUNTRIES` (e.g. `Netherlands`, `Germany`, or `"United States,Canada"`)
 
@@ -196,25 +213,49 @@ gcloud compute ssh "$VM_NAME" --zone "$GCP_ZONE" \
   --command 'sudo docker logs gluetun --tail 200 -f'
 ```
 
+### Rotate exit IP (same country, new Nord server)
+
+Set `CONTROL_API_KEY` in `gcp/deploy.env`, then redeploy once:
+
+```bash
+./gcp/deploy.sh
+```
+
+Rotate from your machine:
+
+```bash
+./scripts/rotate.sh
+```
+
+From Python (see `examples/proxy_rotate.py`):
+
+```bash
+export VM_IP=... PROXY_USER=... PROXY_PASS=... CONTROL_API_KEY=...
+pip install requests
+python examples/proxy_rotate.py
+```
+
 ### Rotate the proxy password
 
 Edit `gcp/deploy.env` (`PROXY_PASS=...`) and re-run `./gcp/deploy.sh`.
 
-### Rotate Nord credentials
+### Rotate the Nord WireGuard key
 
-Same: edit `NORD_USER` / `NORD_PASS` in `gcp/deploy.env`, then `./gcp/deploy.sh`.
+Generate a new key (re-extract via the methods above), edit `NORD_WG_KEY` in
+`gcp/deploy.env`, then `./gcp/deploy.sh`.
 
-### Switch from OpenVPN to WireGuard (fallback)
+### Fallback to OpenVPN
 
-If Nord's OpenVPN auth loops, you can use WireGuard:
+If WireGuard ever misbehaves, you can switch back to OpenVPN by editing
+`docker/docker-compose.yml`:
 
-1. Get a Nord WireGuard private key from
-   <https://my.nordaccount.com/dashboard/nordvpn/manual-configuration/>
-2. SSH to the VM, edit `/opt/nordproxy/docker-compose.yml`:
-   - Set `VPN_TYPE: wireguard`
-   - Remove `OPENVPN_USER`/`OPENVPN_PASSWORD`
-   - Add `WIREGUARD_PRIVATE_KEY: <your-key>`
-3. `cd /opt/nordproxy && sudo docker compose up -d --force-recreate gluetun`
+- Set `VPN_TYPE: openvpn`
+- Replace `WIREGUARD_PRIVATE_KEY: ${NORD_WG_KEY}` with
+  `OPENVPN_USER: ${NORD_USER}` and `OPENVPN_PASSWORD: ${NORD_PASS}`
+- Add `NORD_USER` / `NORD_PASS` (Nord service credentials) back to
+  `gcp/deploy.env` and to the `.env` heredoc in `gcp/deploy.sh`
+
+then `./gcp/deploy.sh`.
 
 ### Bump the Gluetun image
 
@@ -256,6 +297,6 @@ Deletes the VM, firewall rules, and (if reserved) the static IP.
 |--------|--------------------|
 | `HTTP 407` from proxy | Wrong `PROXY_USER`/`PROXY_PASS`. Fix in `gcp/deploy.env` and redeploy. |
 | `Connection refused` on the proxy port | Firewall blocks your source IP, or Gluetun is unhealthy. Check `PROXY_SOURCE_CIDR` and `docker logs gluetun`. |
-| Egress IP equals the VM IP | VPN tunnel is not up. Almost always wrong Nord **service** credentials, or `OPENVPN_PROTOCOL` blocked by network. Check logs. |
+| Egress IP equals the VM IP | VPN tunnel is not up. Almost always a wrong/expired `NORD_WG_KEY`. Check `docker logs gluetun`. |
 | `gluetun did not become healthy` | Read full logs: `gcloud compute ssh "$VM_NAME" --zone "$GCP_ZONE" --command 'sudo docker logs gluetun --tail 300'` |
 | Country selection ignored | Check the country spelling against the Gluetun servers list (link above). Use full English names like `Germany`, not codes. |

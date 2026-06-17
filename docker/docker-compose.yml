@@ -9,12 +9,11 @@ services:
       - /dev/net/tun:/dev/net/tun
     ports:
       - "${PROXY_PORT:-48211}:8888/tcp"
+      - "${CONTROL_PORT:-8000}:8000/tcp"
     environment:
       VPN_SERVICE_PROVIDER: nordvpn
-      VPN_TYPE: openvpn
-      OPENVPN_USER: ${NORD_USER}
-      OPENVPN_PASSWORD: ${NORD_PASS}
-      OPENVPN_PROTOCOL: udp
+      VPN_TYPE: wireguard
+      WIREGUARD_PRIVATE_KEY: ${NORD_WG_KEY}
       SERVER_COUNTRIES: ${SERVER_COUNTRIES:-United States}
       HTTPPROXY: "on"
       HTTPPROXY_USER: ${PROXY_USER}
@@ -25,8 +24,11 @@ services:
       LOG_LEVEL: warn
       TZ: ${TZ:-UTC}
       UPDATER_PERIOD: 24h
+      HTTP_CONTROL_SERVER_ADDRESS: ":8000"
+      HTTP_CONTROL_SERVER_AUTH_CONFIG_FILEPATH: /gluetun/auth/config.toml
     volumes:
       - gluetun_data:/gluetun
+      - ./auth:/gluetun/auth:ro
     healthcheck:
       test: ["CMD", "/gluetun-entrypoint", "healthcheck"]
       interval: 30s

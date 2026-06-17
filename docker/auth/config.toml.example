@@ -1,0 +1,6 @@
+# Deployed to /opt/nordproxy/auth/config.toml by gcp/deploy.sh (do not commit real keys).
+[[roles]]
+name = "rotate"
+routes = ["PUT /v1/vpn/status", "GET /v1/publicip/ip"]
+auth = "apikey"
+apikey = "your-long-random-api-key"

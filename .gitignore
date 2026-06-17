@@ -1,6 +1,7 @@
 # Secrets and per-environment config
 gcp/deploy.env
 docker/.env
+docker/auth/config.toml
 *.env.local
 
 # Python (kept for the existing nordvpn_proxy/ subproject)

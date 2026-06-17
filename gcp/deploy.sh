@@ -25,8 +25,9 @@ required_vars=(
   GCP_PROJECT GCP_REGION GCP_ZONE
   VM_NAME MACHINE_TYPE IMAGE_FAMILY IMAGE_PROJECT BOOT_DISK_SIZE_GB
   STATIC_IP PROXY_SOURCE_CIDR
-  NORD_USER NORD_PASS
+  NORD_WG_KEY
   PROXY_USER PROXY_PASS PROXY_PORT
+  CONTROL_API_KEY CONTROL_PORT CONTROL_SOURCE_CIDR
   SERVER_COUNTRIES TZ
 )
 for v in "${required_vars[@]}"; do
@@ -40,6 +41,11 @@ command -v gcloud >/dev/null || die "gcloud CLI not found. Install: https://clou
 ADDRESS_NAME="${VM_NAME}-ip"
 FW_PROXY_RULE="${VM_NAME}-allow-proxy"
 FW_SSH_RULE="${VM_NAME}-allow-ssh"
+FW_CONTROL_RULE="${VM_NAME}-allow-control"
+
+if [[ "${CONTROL_API_KEY}" == "CHANGE_ME_long_random_key" ]]; then
+  die "Set CONTROL_API_KEY in ${ENV_FILE} (docker run --rm qmcgaw/gluetun genkey)"
+fi
 
 log "Using project=${GCP_PROJECT} zone=${GCP_ZONE} vm=${VM_NAME}"
 gcloud config set project "${GCP_PROJECT}" >/dev/null
@@ -81,6 +87,7 @@ ensure_fw_rule() {
 }
 
 ensure_fw_rule "${FW_PROXY_RULE}" "${PROXY_PORT}" "${PROXY_SOURCE_CIDR}"
+ensure_fw_rule "${FW_CONTROL_RULE}" "${CONTROL_PORT}" "${CONTROL_SOURCE_CIDR}"
 ensure_fw_rule "${FW_SSH_RULE}" "22" "0.0.0.0/0"
 
 # --- 5. Create VM -------------------------------------------------------------
@@ -142,28 +149,39 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
 cat >"${TMP_DIR}/.env" <<EOF
-NORD_USER=${NORD_USER}
-NORD_PASS=${NORD_PASS}
+NORD_WG_KEY=${NORD_WG_KEY}
 PROXY_USER=${PROXY_USER}
 PROXY_PASS=${PROXY_PASS}
 PROXY_PORT=${PROXY_PORT}
+CONTROL_PORT=${CONTROL_PORT}
 SERVER_COUNTRIES=${SERVER_COUNTRIES}
 TZ=${TZ}
 EOF
 
+mkdir -p "${TMP_DIR}/auth"
+cat >"${TMP_DIR}/auth/config.toml" <<EOF
+[[roles]]
+name = "rotate"
+routes = ["PUT /v1/vpn/status", "GET /v1/publicip/ip"]
+auth = "apikey"
+apikey = "${CONTROL_API_KEY}"
+EOF
+
 log "Preparing /opt/nordproxy on VM..."
 gcloud compute ssh "${VM_NAME}" --zone "${GCP_ZONE}" --quiet \
-  --command 'sudo install -d -m 0755 /opt/nordproxy && sudo chown $USER:$USER /opt/nordproxy' >/dev/null
+  --command 'sudo install -d -m 0755 /opt/nordproxy/auth && sudo chown -R $USER:$USER /opt/nordproxy' >/dev/null
 
-log "Uploading docker-compose.yml, .env, and helper scripts..."
-gcloud compute scp --zone "${GCP_ZONE}" --quiet \
+log "Uploading docker-compose.yml, .env, auth, and helper scripts..."
+gcloud compute scp --zone "${GCP_ZONE}" --quiet --recurse \
   "${REPO_ROOT}/docker/docker-compose.yml" \
   "${TMP_DIR}/.env" \
+  "${TMP_DIR}/auth" \
   "${REPO_ROOT}/scripts/switch-country.sh" \
+  "${REPO_ROOT}/scripts/rotate.sh" \
   "${VM_NAME}:/opt/nordproxy/"
 
 gcloud compute ssh "${VM_NAME}" --zone "${GCP_ZONE}" --quiet \
-  --command 'chmod 600 /opt/nordproxy/.env && chmod +x /opt/nordproxy/switch-country.sh' >/dev/null
+  --command 'chmod 600 /opt/nordproxy/.env /opt/nordproxy/auth/config.toml && chmod +x /opt/nordproxy/switch-country.sh /opt/nordproxy/rotate.sh' >/dev/null
 
 # --- 8. Bring up the stack ----------------------------------------------------
 log "Pulling images and starting Gluetun..."
@@ -191,7 +209,8 @@ done
 log "Verifying egress through the proxy from the VM itself..."
 gcloud compute ssh "${VM_NAME}" --zone "${GCP_ZONE}" --quiet --command "
   set -e
-  curl -sS --max-time 20 -x 'http://${PROXY_USER}:${PROXY_PASS}@127.0.0.1:${PROXY_PORT}' https://ipinfo.io/json | jq '{ip,country,org}' || true
+  curl -sS --max-time 20 -x 'http://127.0.0.1:${PROXY_PORT}' \
+    --proxy-user '${PROXY_USER}:${PROXY_PASS}' https://ipinfo.io/json | jq '{ip,country,org}' || true
 " || warn "Self-test through proxy failed; check Gluetun logs."
 
 cat <<EOF
@@ -212,6 +231,9 @@ cat <<EOF
   Change country at runtime (no redeploy):
     gcloud compute ssh ${VM_NAME} --zone ${GCP_ZONE} \\
       --command 'sudo /opt/nordproxy/switch-country.sh "Germany"'
+
+  Rotate exit IP (new Nord server, same country):
+    ./scripts/rotate.sh
 
   Tear down:
     ./gcp/destroy.sh
